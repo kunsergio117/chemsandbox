@@ -1,0 +1,9 @@
+# ChemSandbox 2D — Interactive Atom & Chemical Reaction Simulator
+
+> Free 100% browser-based 2D chemistry physics sandbox. Spawn 12 elements and 29 molecules, adjust chamber temperature (0–3000 K), drag/stir or ignite with a Spark tool, watch Hooke's law bonds and VSEPR-like 2D geometry react in real time, and unlock all 6 Lab Challenges and 36 reactions in the Discovery Encyclopedia.
+
+## Core Features
+- 100% client-side HTML5 Canvas + ES Modules (zero server runtime, zero API cost)
+- 12 elements (H, He, C, N, O, Na, Mg, S, Cl, K, Ca, Fe) with CPK colors and valence slots
+- 29 curated molecules + 36 pairwise/decomposition reactions + free-play valence bonding
+- 8 preset lab scenarios and persistent localStorage Discovery Log
