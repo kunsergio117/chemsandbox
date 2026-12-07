@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ChemSandbox 2D — Interactive Atom &amp; Chemical Reaction Simulator</title>
+  <meta name="description" content="Free 100% browser-based 2D chemistry sandbox. Spawn atoms and molecules, adjust temperature up to 3000 K, ignite reactions, and watch covalent and ionic bonds form in real time.">
+  <meta property="og:title" content="ChemSandbox 2D — Interactive Atom &amp; Reaction Simulator">
+  <meta property="og:description" content="Spawn, heat, react, and discover molecules in a real-time 2D physics chemistry lab.">
+  <meta property="og:type" content="website">
+  <link rel="sitemap" type="application/xml" title="Sitemap" href="./sitemap.xml">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "WebApplication",
+    "name": "ChemSandbox 2D",
+    "description": "Free interactive 2D atom, molecule, and chemical reaction simulator running 100% client-side on HTML5 Canvas.",
+    "applicationCategory": "EducationalApplication",
+    "operatingSystem": "Web",
+    "isAccessibleForFree": true
+  }
+  </script>
+  <link rel="stylesheet" href="./styles.css?v=1">
+</head>
+<body class="lab-body">
+  <div id="app">
+    <header class="topbar">
+      <div class="topbar-row">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">&#9883;</span>
+          <div>
+            <h1>ChemSandbox 2D</h1>
+            <p class="brand-sub">Spawn &bull; Heat &bull; React &bull; Discover</p>
+          </div>
+        </div>
+
+        <div class="sim-controls">
+          <label class="preset-wrap">
+            <span class="sr-only">Load preset lab</span>
+            <select id="preset-select" aria-label="Load preset scenario">
+              <option value="combustion">Preset: Methane Combustion</option>
+              <option value="hydrogen">Preset: Hydrogen + Oxygen</option>
+              <option value="alkali">Preset: Sodium + Water</option>
+              <option value="neutralize">Preset: Acid-Base Neutralization</option>
+              <option value="haber">Preset: Haber Ammonia Lab</option>
+              <option value="sulfuric">Preset: Sulfuric Acid Lab</option>
+              <option value="salt">Preset: Sodium + Chlorine Salt</option>
+              <option value="empty">Empty Chamber</option>
+            </select>
+          </label>
+
+          <div class="temp-control" title="Chamber temperature controls particle speed and activation energy">
+            <span class="temp-label">Temp</span>
+            <input type="range" id="temp-slider" min="0" max="3000" step="25" value="300" aria-label="Temperature in Kelvin">
+            <span class="temp-readout" id="temp-readout">300 K (27&deg;C)</span>
+          </div>
+        </div>
+
+        <div class="topbar-actions">
+          <button type="button" class="chip-btn" id="btn-gravity" title="Toggle chamber gravity">Gravity: Off</button>
+          <button type="button" class="chip-btn active" id="btn-play-pause">Pause</button>
+          <button type="button" class="chip-btn" id="btn-clear">Clear</button>
+          <button type="button" class="chip-btn highlight-btn" id="btn-encyclopedia">
+            &#128214; <span id="discovery-count">0 / 29</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <div class="sidebar-backdrop hidden" id="sidebar-backdrop"></div>
+
+      <aside class="palette-panel" id="palette-panel" aria-label="Tools, atoms, and starter molecules">
+        <div class="panel-head">
+          <h2>Tools &amp; Elements</h2>
+          <button type="button" class="icon-btn mobile-only-btn" id="btn-close-palette" aria-label="Close palette">&times;</button>
+        </div>
+
+        <div class="tool-grid" role="group" aria-label="Interaction tools">
+          <button type="button" class="tool-btn active" data-tool="spawn">&#10022; Spawn</button>
+          <button type="button" class="tool-btn" data-tool="drag">&#9995; Drag / Stir</button>
+          <button type="button" class="tool-btn" data-tool="spark">&#128293; Spark</button>
+          <button type="button" class="tool-btn" data-tool="inspect">&#128269; Inspect</button>
+        </div>
+
+        <div class="palette-scroll">
+          <div class="group-label">Starter Molecules (click &amp; tap canvas)</div>
+          <div class="molecule-palette" id="molecule-palette"></div>
+
+          <div class="group-label" style="margin-top:12px;">Single Atoms (CPK Colors)</div>
+          <div class="atom-palette" id="atom-palette"></div>
+        </div>
+      </aside>
+
+      <main class="canvas-stage">
+        <canvas id="lab-canvas" aria-label="2D chemical reaction simulation chamber"></canvas>
+
+        <button type="button" class="floating-palette-btn hidden" id="btn-open-palette">
+          &#9883; Atoms &amp; Tools
+        </button>
+
+        <div class="hud-pill" id="hud-pill">Atoms: 0 &bull; Molecules: 0 &bull; Reactions: 0</div>
+
+        <div class="challenge-toast hidden" id="challenge-toast"></div>
+      </main>
+
+      <aside class="inspector-panel sheet-peek" id="inspector-panel" aria-live="polite">
+        <div class="drawer-handle" id="inspector-handle" title="Drag or tap to resize">
+          <span class="drawer-handle-pill"></span>
+        </div>
+        <div class="panel-head">
+          <h2 id="inspector-heading">Inspector &amp; Feed</h2>
+          <div class="head-actions">
+            <button type="button" class="icon-btn mobile-only-btn" id="btn-sheet-toggle" aria-label="Expand or minimize inspector">&#9652;</button>
+            <button type="button" class="icon-btn mobile-only-btn" id="btn-close-inspector" aria-label="Hide inspector">&times;</button>
+          </div>
+        </div>
+
+        <div class="inspector-scroll">
+          <section class="inspector-card" id="inspector-card">
+            <p class="muted">Tap any atom or molecule with the <strong>Inspect</strong> tool (or click one in the chamber) to view its formula, bond types, geometry, and next reactions.</p>
+          </section>
+
+          <section class="feed-section">
+            <div class="group-label">Lab Challenges (<span id="challenge-progress">0 / 6</span>)</div>
+            <div class="challenge-list" id="challenge-list"></div>
+          </section>
+
+          <section class="feed-section">
+            <div class="group-label">Recent Reactions</div>
+            <div class="reaction-feed" id="reaction-feed">
+              <p class="muted">Heat the chamber or use the Spark tool to trigger reactions.</p>
+            </div>
+          </section>
+        </div>
+
+        <!-- Static policy-compliant ad container outside the interactive canvas -->
+        <div class="ad-slot ad-slot-sidebar" id="ad-sidebar">
+          <span>Sponsor / Ad Slot (300&times;100) &middot; Outside simulation canvas</span>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- Discovery Encyclopedia Modal -->
+  <div class="modal-backdrop hidden" id="encyclopedia-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div>
+          <h2 id="modal-title">Reaction Encyclopedia &amp; Discovery Log</h2>
+          <p class="muted" id="modal-subtitle">Saved automatically in your browser</p>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <button type="button" class="chip-btn" id="btn-reset-progress">Reset Progress</button>
+          <button type="button" class="icon-btn" id="btn-close-modal" aria-label="Close modal">&times;</button>
+        </div>
+      </div>
+
+      <div class="modal-body" id="encyclopedia-body"></div>
+    </div>
+  </div>
+
+  <script type="module" src="./src/main.js?v=1"></script>
+</body>
+</html>
