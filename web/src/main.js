@@ -14,6 +14,24 @@ const LAB_CHALLENGES = [
   { id: "sulfuric", label: "Brew Sulfuric Acid (H₂SO₄)", check: (mols) => mols.has("H2SO4") }
 ];
 
+const EXTRA_CHEMICAL_NAMES = {
+  CH3: { name: "Methyl Radical", display: "·CH₃" },
+  CH2: { name: "Methylene", display: ":CH₂" },
+  CH: { name: "Methylidyne Radical", display: "·CH" },
+  C2H4: { name: "Ethylene", display: "C₂H₄" },
+  C2H6: { name: "Ethane", display: "C₂H₆" },
+  CH3OH: { name: "Methanol", display: "CH₃OH" },
+  NO: { name: "Nitric Oxide", display: "NO" },
+  NO2: { name: "Nitrogen Dioxide", display: "NO₂" },
+  N2O: { name: "Nitrous Oxide", display: "N₂O" },
+  NH2: { name: "Amidogen Radical", display: "·NH₂" },
+  HO2: { name: "Hydroperoxyl Radical", display: "HO₂·" },
+  Na2O: { name: "Sodium Oxide", display: "Na₂O" },
+  FeCl2: { name: "Iron(II) Chloride", display: "FeCl₂" },
+  FeCl3: { name: "Iron(III) Chloride", display: "FeCl₃" },
+  S2: { name: "Disulfur", display: "S₂" }
+};
+
 const state = {
   elements: [],
   moleculesData: [],
@@ -22,10 +40,12 @@ const state = {
   vfx: new VFXManager(),
   engine: null,
   paused: false,
+  showAllLabels: false,
   tool: "spawn", // 'spawn' | 'drag' | 'spark' | 'inspect'
   spawnKind: "molecule", // 'molecule' | 'atom'
   spawnValue: "H2",
-  inspectedMoleculeId: null,
+  inspectedAtomId: null,
+  lastInspectedSignature: "",
   reactionCount: 0,
   recentReactions: [],
   discoveredMolecules: new Set(),
@@ -145,7 +165,8 @@ function setTemperature(tempK) {
 function loadPreset(name) {
   state.world.clear();
   state.vfx.clear();
-  state.inspectedMoleculeId = null;
+  state.inspectedAtomId = null;
+  state.lastInspectedSignature = "";
 
   const w = state.world.width;
   const h = state.world.height;
@@ -245,47 +266,86 @@ function setTool(tool) {
   document.querySelectorAll(".tool-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.tool === tool);
   });
+  const canvas = document.getElementById("lab-canvas");
+  if (canvas) {
+    canvas.style.cursor =
+      tool === "inspect" ? "pointer" : tool === "drag" ? "grab" : "crosshair";
+  }
+}
+
+function getInspectedMolecule() {
+  if (!state.inspectedAtomId || !state.world) return null;
+  const atom = state.world.atoms.find((a) => a.id === state.inspectedAtomId);
+  if (!atom) return null;
+  return state.world.molecules.get(atom.moleculeId) || null;
+}
+
+function getMoleculeDisplayInfo(mol) {
+  const def = state.world.moleculeMap.get(mol.formula);
+  if (def) {
+    return {
+      name: def.name,
+      display: def.display,
+      geometry: def.geometry,
+      bondSummary: def.bondSummary,
+      uses: def.uses,
+      hints: def.nextHints || []
+    };
+  }
+  const elDef = mol.atoms.length === 1 ? state.world.elementMap.get(mol.atoms[0].symbol) : null;
+  if (elDef) {
+    return {
+      name: `${elDef.name} Atom`,
+      display: elDef.symbol,
+      geometry: `Single Atom (Valence ${elDef.valence})`,
+      bondSummary: "Unbonded",
+      uses: `Atomic number ${elDef.atomicNumber}, mass ${elDef.mass} u.`,
+      hints: []
+    };
+  }
+  const extra = EXTRA_CHEMICAL_NAMES[mol.formula];
+  const bondSummary = mol.bonds.length
+    ? `${mol.bonds.length} bond(s) (${mol.bonds.some((b) => b.kind === "ionic") ? "includes ionic" : "covalent"})`
+    : "Unbonded";
+  return {
+    name: extra ? extra.name : `${mol.formula} Compound`,
+    display: extra ? extra.display : mol.formula,
+    geometry: `${mol.atoms.length}-Atom Bonded Cluster`,
+    bondSummary,
+    uses: "Custom compound synthesized in the chamber.",
+    hints: []
+  };
 }
 
 function renderInspector(mol) {
   const card = document.getElementById("inspector-card");
+  const heading = document.getElementById("inspector-heading");
   if (!mol) {
-    card.innerHTML = `<p class="muted">Tap any atom or molecule with <strong>Inspect</strong> (or click one directly) to view its formula, bond types, geometry, and next reactions.</p>`;
+    state.lastInspectedSignature = "";
+    if (heading) heading.textContent = "Inspector & Feed";
+    card.innerHTML = `<p class="muted">Select <strong>Inspect</strong> and tap any atom or molecule in the chamber to view its chemical name, formula, bond types, and next reactions.</p>`;
     return;
   }
 
-  const def = state.world.moleculeMap.get(mol.formula);
-  const elDef = mol.atoms.length === 1 ? state.world.elementMap.get(mol.atoms[0].symbol) : null;
+  const info = getMoleculeDisplayInfo(mol);
+  state.lastInspectedSignature = `${mol.id}:${mol.formula}:${mol.atoms.length}`;
+  if (heading) heading.textContent = `${info.name} (${info.display})`;
 
-  const title = def ? `${def.name} (${def.display})` : elDef ? `${elDef.name} Atom (${elDef.symbol})` : `${mol.formula} Cluster`;
-  const geometry = def ? def.geometry : elDef ? `Single Atom (Valence ${elDef.valence})` : `${mol.atoms.length}-Atom Free-Play Molecule`;
-  const bondSummary = def
-    ? def.bondSummary
-    : mol.bonds.length
-      ? `${mol.bonds.length} bond(s) (${mol.bonds.some((b) => b.kind === "ionic") ? "includes ionic" : "covalent"})`
-      : "Unbonded";
-  const uses = def ? def.uses : elDef ? `Atomic number ${elDef.atomicNumber}, mass ${elDef.mass} u.` : "Custom synthesized compound formed via free-play valence bonding!";
-  const hints = def?.nextHints || [];
-
-  const hintsHtml = hints.length
+  const hintsHtml = info.hints.length
     ? `<div class="group-label" style="margin-top:4px;">What It Can Produce Next</div>` +
-      hints.map((h) => `<div class="hint-btn">${esc(h)}</div>`).join("")
+      info.hints.map((h) => `<div class="hint-btn">${esc(h)}</div>`).join("")
     : "";
 
   card.innerHTML = `
     <div class="tag-row">
-      <span class="pill">${esc(mol.formula)}</span>
-      <span class="pill">${esc(geometry)}</span>
+      <span class="pill">${esc(info.display)}</span>
+      <span class="pill">${esc(info.geometry)}</span>
     </div>
-    <h3>${esc(title)}</h3>
-    <p class="muted"><strong>Bonds:</strong> ${esc(bondSummary)}</p>
-    <p class="muted">${esc(uses)}</p>
+    <h3>${esc(info.name)}</h3>
+    <p class="muted"><strong>Formula:</strong> ${esc(mol.formula)} &bull; <strong>Bonds:</strong> ${esc(info.bondSummary)}</p>
+    <p class="muted">${esc(info.uses)}</p>
     ${hintsHtml}
   `;
-
-  if (isMobile()) {
-    setSheetState("half");
-  }
 }
 
 function openEncyclopedia() {
@@ -355,17 +415,70 @@ function setSheetState(mode) {
   }
 }
 
-function findAtomAt(x, y) {
+function findAtomAt(x, y, extraPad = 16) {
   let best = null;
   let bestDist = Infinity;
   for (const a of state.world.atoms) {
     const d = Math.hypot(a.x - x, a.y - y);
-    if (d <= a.radius + 14 && d < bestDist) {
+    if (d <= a.radius + extraPad && d < bestDist) {
       best = a;
       bestDist = d;
     }
   }
   return best;
+}
+
+function distToSegment(px, py, x1, y1, x2, y2) {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq === 0) return Math.hypot(px - x1, py - y1);
+  const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+
+function findInspectTarget(x, y) {
+  const directAtom = findAtomAt(x, y, 22);
+  if (directAtom) return directAtom;
+
+  const atomById = new Map(state.world.atoms.map((a) => [a.id, a]));
+  let bestAtom = null;
+  let bestDist = 20;
+  for (const b of state.world.bonds) {
+    const a = atomById.get(b.aId);
+    const c = atomById.get(b.bId);
+    if (!a || !c) continue;
+    const d = distToSegment(x, y, a.x, a.y, c.x, c.y);
+    if (d < bestDist) {
+      bestDist = d;
+      bestAtom = a;
+    }
+  }
+  return bestAtom;
+}
+
+function drawCanvasPill(ctx, x, y, text, borderColor = "#38BDF8") {
+  ctx.save();
+  ctx.font = "700 12px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  const padX = 9;
+  const w = ctx.measureText(text).width + padX * 2;
+  const h = 22;
+  const clampedX = Math.max(w / 2 + 6, Math.min(state.world.width - w / 2 - 6, x));
+  const clampedY = Math.max(h / 2 + 6, y);
+
+  ctx.fillStyle = "rgba(8, 13, 26, 0.9)";
+  ctx.strokeStyle = borderColor;
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.roundRect(clampedX - w / 2, clampedY - h / 2, w, h, 999);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = "#F8FAFC";
+  ctx.fillText(text, clampedX, clampedY + 0.5);
+  ctx.restore();
 }
 
 function renderCanvas(canvas, ctx) {
@@ -407,6 +520,8 @@ function renderCanvas(canvas, ctx) {
   ctx.stroke();
 
   const atomById = new Map(state.world.atoms.map((a) => [a.id, a]));
+  const inspectedMol = getInspectedMolecule();
+  const inspectedMolId = inspectedMol ? inspectedMol.id : null;
 
   // Draw chemical bonds
   for (const b of state.world.bonds) {
@@ -419,7 +534,7 @@ function renderCanvas(canvas, ctx) {
     const len = Math.hypot(dx, dy) || 1;
     const nx = -dy / len;
     const ny = dx / len;
-    const isInspected = a.moleculeId === state.inspectedMoleculeId;
+    const isInspected = inspectedMolId !== null && a.moleculeId === inspectedMolId;
 
     ctx.save();
     if (b.kind === "ionic") {
@@ -446,7 +561,7 @@ function renderCanvas(canvas, ctx) {
 
   // Draw atoms
   for (const a of state.world.atoms) {
-    const isSelected = a.moleculeId === state.inspectedMoleculeId;
+    const isSelected = inspectedMolId !== null && a.moleculeId === inspectedMolId;
 
     // Thermal / inspected glow
     if (isSelected || a.localTempBoost > 250) {
@@ -509,6 +624,23 @@ function renderCanvas(canvas, ctx) {
     ctx.restore();
   }
 
+  // Optional all-molecule name/formula tags
+  if (state.showAllLabels) {
+    for (const mol of state.world.molecules.values()) {
+      if (mol.id === inspectedMolId) continue;
+      const info = getMoleculeDisplayInfo(mol);
+      const topY = Math.min(...mol.atoms.map((a) => a.y - a.radius));
+      drawCanvasPill(ctx, mol.centerX, topY - 14, `${info.name} (${info.display})`, "rgba(148, 163, 184, 0.45)");
+    }
+  }
+
+  // Prominent floating chemical name pill directly over the inspected molecule
+  if (inspectedMol) {
+    const info = getMoleculeDisplayInfo(inspectedMol);
+    const topY = Math.min(...inspectedMol.atoms.map((a) => a.y - a.radius));
+    drawCanvasPill(ctx, inspectedMol.centerX, topY - 18, `${info.name} • ${info.display}`, "#38BDF8");
+  }
+
   // VFX Layer
   state.vfx.render(ctx);
   ctx.restore();
@@ -529,14 +661,18 @@ function wireCanvasInteractions(canvas) {
     state.pointer.lastX = x;
     state.pointer.lastY = y;
 
-    const hit = findAtomAt(x, y);
+    const hit = state.tool === "inspect" ? findInspectTarget(x, y) : findAtomAt(x, y);
 
     if (state.tool === "inspect" || (state.tool === "spawn" && hit)) {
       if (hit) {
-        state.inspectedMoleculeId = hit.moleculeId;
-        renderInspector(state.world.molecules.get(hit.moleculeId) || null);
+        state.inspectedAtomId = hit.id;
+        const mol = state.world.molecules.get(hit.moleculeId) || null;
+        renderInspector(mol);
+        if (isMobile() && mol) {
+          setSheetState("half");
+        }
       } else {
-        state.inspectedMoleculeId = null;
+        state.inspectedAtomId = null;
         renderInspector(null);
       }
       return;
@@ -601,7 +737,10 @@ function wireCanvasInteractions(canvas) {
 
 function wireUI(canvas) {
   document.querySelectorAll(".tool-btn").forEach((btn) => {
-    btn.addEventListener("click", () => setTool(btn.dataset.tool));
+    btn.addEventListener("click", () => {
+      setTool(btn.dataset.tool);
+      if (isMobile()) closePalette();
+    });
   });
 
   document.getElementById("temp-slider").addEventListener("input", (e) => {
@@ -610,6 +749,12 @@ function wireUI(canvas) {
 
   document.getElementById("preset-select").addEventListener("change", (e) => {
     loadPreset(e.target.value);
+  });
+
+  document.getElementById("btn-labels").addEventListener("click", (e) => {
+    state.showAllLabels = !state.showAllLabels;
+    e.currentTarget.textContent = state.showAllLabels ? "Labels: On" : "Labels: Off";
+    e.currentTarget.classList.toggle("active", state.showAllLabels);
   });
 
   document.getElementById("btn-gravity").addEventListener("click", (e) => {
@@ -627,7 +772,7 @@ function wireUI(canvas) {
   document.getElementById("btn-clear").addEventListener("click", () => {
     state.world.clear();
     state.vfx.clear();
-    state.inspectedMoleculeId = null;
+    state.inspectedAtomId = null;
     renderInspector(null);
   });
 
@@ -757,6 +902,16 @@ async function bootstrap() {
     if (!state.paused) {
       state.world.step(dt);
       state.engine.step();
+    }
+    const inspectedMol = getInspectedMolecule();
+    if (inspectedMol) {
+      const sig = `${inspectedMol.id}:${inspectedMol.formula}:${inspectedMol.atoms.length}`;
+      if (sig !== state.lastInspectedSignature) {
+        renderInspector(inspectedMol);
+      }
+    } else if (state.inspectedAtomId !== null) {
+      state.inspectedAtomId = null;
+      renderInspector(null);
     }
     state.vfx.update(dt);
     renderCanvas(canvas, ctx);
