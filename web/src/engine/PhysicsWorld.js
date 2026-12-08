@@ -16,8 +16,10 @@ export class PhysicsWorld {
 
     this.nextAtomId = 1;
     this.nextBondId = 1;
+    this.nextHBondId = 1;
     this.atoms = [];
     this.bonds = [];
+    this.hydrogenBonds = []; // Intermolecular O...H hydrogen bonds below 273.15 K (0 C)
     this.molecules = new Map(); // moleculeId -> { id, formula, atoms, bonds, centerX, centerY, avgSpeed }
     this.collisionPairs = [];
     this.draggedAtomId = null;
@@ -35,6 +37,7 @@ export class PhysicsWorld {
   clear() {
     this.atoms.length = 0;
     this.bonds.length = 0;
+    this.hydrogenBonds.length = 0;
     this.molecules.clear();
     this.collisionPairs.length = 0;
     this.draggedAtomId = null;
@@ -165,7 +168,15 @@ export class PhysicsWorld {
     const rmSet = new Set(atomIdsToRemove);
     this.atoms = this.atoms.filter((a) => !rmSet.has(a.id));
     this.bonds = this.bonds.filter((b) => !rmSet.has(b.aId) && !rmSet.has(b.bId));
+    this.hydrogenBonds = this.hydrogenBonds.filter((hb) => !rmSet.has(hb.oId) && !rmSet.has(hb.hId));
     this.rebuildMolecules();
+  }
+
+  isMoleculeFrozen(molId) {
+    const mol = this.molecules.get(molId);
+    if (!mol || mol.formula !== "H2O") return false;
+    const atomIds = new Set(mol.atoms.map((a) => a.id));
+    return this.hydrogenBonds.some((hb) => atomIds.has(hb.oId) || atomIds.has(hb.hId));
   }
 
   getUsedValence(atomId) {
@@ -375,6 +386,12 @@ export class PhysicsWorld {
     const atomById = new Map(this.atoms.map((a) => [a.id, a]));
     const bondedPairs = new Set();
 
+    const hBondedIds = new Set();
+    for (const hb of this.hydrogenBonds) {
+      hBondedIds.add(hb.oId);
+      hBondedIds.add(hb.hId);
+    }
+
     // 1. Decay reaction cooldowns & local thermal boosts; apply temperature thermostat + gravity
     for (const a of this.atoms) {
       if (a.reactionCooldown > 0) a.reactionCooldown = Math.max(0, a.reactionCooldown - clampedDt);
@@ -386,18 +403,20 @@ export class PhysicsWorld {
 
       if (a.id !== this.draggedAtomId) {
         const effTemp = Math.max(5, this.temperatureK + a.localTempBoost);
-        const targetSpd = Math.min(480, 24 * Math.sqrt(effTemp / Math.max(1, a.mass)));
+        const isFrozenLattice = effTemp <= 273.15 && hBondedIds.has(a.id);
+        const rawTarget = Math.min(480, 24 * Math.sqrt(effTemp / Math.max(1, a.mass)));
+        const targetSpd = isFrozenLattice ? rawTarget * 0.18 : rawTarget;
         const curSpd = Math.hypot(a.vx, a.vy);
 
         // Gentle thermostat pulls particles smoothly toward target kinetic speed
         if (curSpd > 0.01) {
-          const desired = curSpd + (targetSpd - curSpd) * Math.min(1, 2.8 * clampedDt);
+          const desired = curSpd + (targetSpd - curSpd) * Math.min(1, (isFrozenLattice ? 6.0 : 2.8) * clampedDt);
           const scale = desired / curSpd;
           a.vx *= scale;
           a.vy *= scale;
         }
         // Subtle thermal Brownian jitter
-        const jitter = Math.sqrt(effTemp) * 0.65 * clampedDt;
+        const jitter = Math.sqrt(effTemp) * (isFrozenLattice ? 0.22 : 0.65) * clampedDt;
         a.vx += (Math.random() - 0.5) * jitter;
         a.vy += (Math.random() - 0.5) * jitter;
       }
@@ -471,6 +490,9 @@ export class PhysicsWorld {
         }
       }
     }
+
+    // 3b. Intermolecular Hydrogen Bonding for Water below 273.15 K (0 C)
+    this.updateHydrogenBonds(clampedDt, atomById);
 
     // 4. Integrate positions & elastic container boundary bounces
     for (const a of this.atoms) {
@@ -583,6 +605,154 @@ export class PhysicsWorld {
       }
       mol.centerX = cx / mol.atoms.length;
       mol.centerY = cy / mol.atoms.length;
+    }
+  }
+
+  updateHydrogenBonds(dt, atomById) {
+    // 1. Prune broken or melted hydrogen bonds (melt above 273.15 K / 0 C)
+    const oCounts = new Map();
+    const hCounts = new Map();
+    const molPairs = new Set();
+    const kept = [];
+
+    for (const hb of this.hydrogenBonds) {
+      const o = atomById.get(hb.oId);
+      const h = atomById.get(hb.hId);
+      if (!o || !h || o.moleculeId === h.moleculeId) continue;
+      const mO = this.molecules.get(o.moleculeId);
+      const mH = this.molecules.get(h.moleculeId);
+      if (!mO || !mH || mO.formula !== "H2O" || mH.formula !== "H2O") continue;
+
+      const effTemp = Math.max(
+        this.temperatureK + o.localTempBoost,
+        this.temperatureK + h.localTempBoost
+      );
+      if (effTemp > 273.15) continue;
+
+      const d = Math.hypot(h.x - o.x, h.y - o.y);
+      if (d > 98) continue;
+
+      kept.push(hb);
+      oCounts.set(o.id, (oCounts.get(o.id) || 0) + 1);
+      hCounts.set(h.id, (hCounts.get(h.id) || 0) + 1);
+      const pk = o.moleculeId < h.moleculeId ? `${o.moleculeId}_${h.moleculeId}` : `${h.moleculeId}_${o.moleculeId}`;
+      molPairs.add(pk);
+    }
+    this.hydrogenBonds = kept;
+
+    // 2. Form new O...H hydrogen bonds between cold H2O molecules (<= 273.15 K / 0 C)
+    if (this.temperatureK <= 273.15) {
+      const waters = [];
+      for (const mol of this.molecules.values()) {
+        if (mol.formula !== "H2O") continue;
+        const oAtom = mol.atoms.find((a) => a.symbol === "O");
+        const hAtoms = mol.atoms.filter((a) => a.symbol === "H");
+        if (!oAtom || hAtoms.length !== 2) continue;
+        const maxBoost = Math.max(oAtom.localTempBoost, hAtoms[0].localTempBoost, hAtoms[1].localTempBoost);
+        if (this.temperatureK + maxBoost > 273.15) continue;
+        waters.push({ mol, oAtom, hAtoms });
+      }
+
+      for (let i = 0; i < waters.length; i++) {
+        const wA = waters[i];
+        for (let j = i + 1; j < waters.length; j++) {
+          const wB = waters[j];
+          const pk = wA.mol.id < wB.mol.id ? `${wA.mol.id}_${wB.mol.id}` : `${wB.mol.id}_${wA.mol.id}`;
+          if (molPairs.has(pk)) continue;
+
+          // Check O(A)...H(B) or O(B)...H(A)
+          let chosenO = null;
+          let chosenH = null;
+          let bestDist = 76;
+
+          if ((oCounts.get(wA.oAtom.id) || 0) < 2) {
+            for (const h of wB.hAtoms) {
+              if ((hCounts.get(h.id) || 0) >= 1) continue;
+              const d = Math.hypot(h.x - wA.oAtom.x, h.y - wA.oAtom.y);
+              if (d < bestDist) {
+                bestDist = d;
+                chosenO = wA.oAtom;
+                chosenH = h;
+              }
+            }
+          }
+
+          if ((oCounts.get(wB.oAtom.id) || 0) < 2) {
+            for (const h of wA.hAtoms) {
+              if ((hCounts.get(h.id) || 0) >= 1) continue;
+              const d = Math.hypot(h.x - wB.oAtom.x, h.y - wB.oAtom.y);
+              if (d < bestDist) {
+                bestDist = d;
+                chosenO = wB.oAtom;
+                chosenH = h;
+              }
+            }
+          }
+
+          if (chosenO && chosenH) {
+            this.hydrogenBonds.push({
+              id: this.nextHBondId++,
+              oId: chosenO.id,
+              hId: chosenH.id,
+              restLength: 42
+            });
+            oCounts.set(chosenO.id, (oCounts.get(chosenO.id) || 0) + 1);
+            hCounts.set(chosenH.id, (hCounts.get(chosenH.id) || 0) + 1);
+            molPairs.add(pk);
+          }
+        }
+      }
+    }
+
+    // 3. Apply ice-lattice spring-damper forces & O-O crystal spacing
+    for (const hb of this.hydrogenBonds) {
+      const o = atomById.get(hb.oId);
+      const h = atomById.get(hb.hId);
+      if (!o || !h) continue;
+
+      const dx = h.x - o.x;
+      const dy = h.y - o.y;
+      const dist = Math.hypot(dx, dy) || 0.01;
+      const nx = dx / dist;
+      const ny = dy / dist;
+
+      const stretch = dist - hb.restLength;
+      const relVx = h.vx - o.vx;
+      const relVy = h.vy - o.vy;
+      const damp = (relVx * nx + relVy * ny) * 14;
+      const force = 220 * stretch + damp;
+
+      if (o.id !== this.draggedAtomId) {
+        o.vx += nx * force * dt * 0.25;
+        o.vy += ny * force * dt * 0.25;
+      }
+      if (h.id !== this.draggedAtomId) {
+        h.vx -= nx * force * dt * 0.9;
+        h.vy -= ny * force * dt * 0.9;
+      }
+
+      // Keep parent oxygen atoms spaced cleanly so ice forms an open lattice
+      const mH = this.molecules.get(h.moleculeId);
+      const otherO = mH?.atoms.find((a) => a.symbol === "O");
+      if (otherO && otherO.id !== o.id) {
+        const odx = otherO.x - o.x;
+        const ody = otherO.y - o.y;
+        const od = Math.hypot(odx, ody) || 0.01;
+        const minOO = 68;
+        if (od < minOO) {
+          const push = ((minOO - od) / minOO) * 260 * dt;
+          const onx = odx / od;
+          const ony = ody / od;
+          if (o.id !== this.draggedAtomId) {
+            o.vx -= onx * push;
+            o.vy -= ony * push;
+          }
+          if (otherO.id !== this.draggedAtomId) {
+            otherO.vx += onx * push;
+            otherO.vy += ony * push;
+          }
+        }
+      }
     }
   }
 }
