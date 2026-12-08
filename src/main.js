@@ -11,7 +11,8 @@ const LAB_CHALLENGES = [
   { id: "ammonia", label: "Synthesize Ammonia (NH₃)", check: (mols) => mols.has("NH3") },
   { id: "salt", label: "Form Ionic Salt (NaCl)", check: (mols) => mols.has("NaCl") },
   { id: "neutralize", label: "Neutralize Acid (HCl + NaOH)", check: (_mols, rxns) => rxns.has("acid-base-neutralization") },
-  { id: "sulfuric", label: "Brew Sulfuric Acid (H₂SO₄)", check: (mols) => mols.has("H2SO4") }
+  { id: "sulfuric", label: "Brew Sulfuric Acid (H₂SO₄)", check: (mols) => mols.has("H2SO4") },
+  { id: "ice", label: "Freeze Water into Ice (< 0°C)", check: () => (state.world?.hydrogenBonds.length || 0) >= 4 }
 ];
 
 const EXTRA_CHEMICAL_NAMES = {
@@ -177,6 +178,16 @@ function loadPreset(name) {
     setTemperature(850);
     for (let i = 0; i < 6; i++) state.world.spawnMolecule("CH4", rx(), ry());
     for (let i = 0; i < 12; i++) state.world.spawnMolecule("O2", rx(), ry());
+  } else if (name === "ice") {
+    setTemperature(250);
+    const cx = w / 2;
+    const cy = h / 2;
+    const spread = Math.min(w, h) * 0.28;
+    for (let i = 0; i < 16; i++) {
+      const ang = (Math.PI * 2 * i) / 16 + Math.random() * 0.2;
+      const rad = spread * (0.25 + Math.random() * 0.75);
+      state.world.spawnMolecule("H2O", cx + Math.cos(ang) * rad, cy + Math.sin(ang) * rad);
+    }
   } else if (name === "hydrogen") {
     setTemperature(725);
     for (let i = 0; i < 10; i++) state.world.spawnMolecule("H2", rx(), ry());
@@ -283,13 +294,14 @@ function getInspectedMolecule() {
 function getMoleculeDisplayInfo(mol) {
   const def = state.world.moleculeMap.get(mol.formula);
   if (def) {
+    const frozen = state.world.isMoleculeFrozen(mol.id);
     return {
-      name: def.name,
+      name: frozen ? `${def.name} (Frozen Ice)` : def.name,
       display: def.display,
-      geometry: def.geometry,
-      bondSummary: def.bondSummary,
+      geometry: frozen ? "H-Bonded Crystal Lattice" : def.geometry,
+      bondSummary: frozen ? `${def.bondSummary} + O···H H-bonds` : def.bondSummary,
       uses: def.uses,
-      hints: def.nextHints || []
+      hints: frozen ? ["Heat above 273 K (0°C) or Spark → melts ice lattice", ...(def.nextHints || [])] : (def.nextHints || [])
     };
   }
   const elDef = mol.atoms.length === 1 ? state.world.elementMap.get(mol.atoms[0].symbol) : null;
@@ -328,7 +340,8 @@ function renderInspector(mol) {
   }
 
   const info = getMoleculeDisplayInfo(mol);
-  state.lastInspectedSignature = `${mol.id}:${mol.formula}:${mol.atoms.length}`;
+  const frozenFlag = state.world.isMoleculeFrozen(mol.id) ? 1 : 0;
+  state.lastInspectedSignature = `${mol.id}:${mol.formula}:${mol.atoms.length}:${frozenFlag}`;
   if (heading) heading.textContent = `${info.name} (${info.display})`;
 
   const hintsHtml = info.hints.length
@@ -522,6 +535,24 @@ function renderCanvas(canvas, ctx) {
   const atomById = new Map(state.world.atoms.map((a) => [a.id, a]));
   const inspectedMol = getInspectedMolecule();
   const inspectedMolId = inspectedMol ? inspectedMol.id : null;
+
+  // Draw intermolecular hydrogen bonds (O···H) for frozen water ice lattice
+  if (state.world.hydrogenBonds.length) {
+    ctx.save();
+    ctx.setLineDash([2, 5]);
+    ctx.strokeStyle = "rgba(103, 232, 249, 0.88)";
+    ctx.lineWidth = 2.2;
+    for (const hb of state.world.hydrogenBonds) {
+      const o = atomById.get(hb.oId);
+      const h = atomById.get(hb.hId);
+      if (!o || !h) continue;
+      ctx.beginPath();
+      ctx.moveTo(o.x, o.y);
+      ctx.lineTo(h.x, h.y);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
 
   // Draw chemical bonds
   for (const b of state.world.bonds) {
@@ -903,9 +934,13 @@ async function bootstrap() {
       state.world.step(dt);
       state.engine.step();
     }
+    if (!state.completedChallenges.has("ice") && state.world.hydrogenBonds.length >= 4) {
+      updateDiscoveryUI();
+    }
     const inspectedMol = getInspectedMolecule();
     if (inspectedMol) {
-      const sig = `${inspectedMol.id}:${inspectedMol.formula}:${inspectedMol.atoms.length}`;
+      const frozenFlag = state.world.isMoleculeFrozen(inspectedMol.id) ? 1 : 0;
+      const sig = `${inspectedMol.id}:${inspectedMol.formula}:${inspectedMol.atoms.length}:${frozenFlag}`;
       if (sig !== state.lastInspectedSignature) {
         renderInspector(inspectedMol);
       }
@@ -916,8 +951,9 @@ async function bootstrap() {
     state.vfx.update(dt);
     renderCanvas(canvas, ctx);
 
+    const hbCount = state.world.hydrogenBonds.length;
     document.getElementById("hud-pill").textContent =
-      `Atoms: ${state.world.atoms.length} • Molecules: ${state.world.molecules.size} • Reactions: ${state.reactionCount}`;
+      `Atoms: ${state.world.atoms.length} • Molecules: ${state.world.molecules.size} • Reactions: ${state.reactionCount}${hbCount ? ` • H-Bonds: ${hbCount}` : ""}`;
 
     requestAnimationFrame(frame);
   }
